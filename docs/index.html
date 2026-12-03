@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Light</title>
+<style>
+  :root { --bg:#fff; --fg:#111; --card:#f1f1f4; --acc:#e8a200; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#16161a; --fg:#eee; --card:#25252b; } }
+  body { background:var(--bg); color:var(--fg); font:16px system-ui,sans-serif; max-width:420px; margin:0 auto; padding:16px; }
+  .card { background:var(--card); border-radius:14px; padding:14px; margin:12px 0; }
+  .big { font-size:3rem; font-weight:700; }
+  button { font:inherit; padding:10px 14px; border:0; border-radius:10px; background:var(--acc); color:#000; cursor:pointer; }
+  button.alt { background:transparent; color:var(--fg); border:1px solid currentColor; }
+  input[type=range] { width:100%; }
+  input[type=text], input[type=password], input[type=number] { width:100%; box-sizing:border-box; padding:8px; margin:4px 0; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row > * { flex:1; }
+  small { opacity:.7; }
+  .bar { height:10px; background:#8884; border-radius:5px; overflow:hidden; }
+  .bar div { height:100%; width:0; background:var(--acc); transition:width .3s; }
+</style>
+</head>
+<body>
+<h2>ESP32 Light <small id="status">offline</small></h2>
+
+<div class="card" id="conn">
+  <b>EMQX connection</b>
+  <input id="host" type="text" placeholder="xxxx.emqxsl.com">
+  <input id="user" type="text" placeholder="username">
+  <input id="pass" type="password" placeholder="password">
+  <button id="connect">Connect</button>
+  <small>Saved only in this browser. Use an EMQX user limited to the esp32light/# topics.</small>
+</div>
+
+<div class="card">
+  <small>Ambient light</small>
+  <div class="big"><span id="lux">--</span> <small>lux</small></div>
+  <small>LED: <span id="led">--</span> · brightness <span id="bri">0</span>% · hand <span id="dist">--</span> mm</small>
+  <div class="bar"><div id="barfill"></div></div>
+</div>
+
+<div class="card row">
+  <button id="power">LED on/off</button>
+  <button id="auto" class="alt">Auto: --</button>
+</div>
+
+<div class="card">
+  Darkness threshold: <b id="thrv">--</b> lux
+  <input id="thr" type="range" min="1" max="500" value="50">
+  Hysteresis band: <b id="hystv">--</b> %
+  <input id="hyst" type="range" min="0" max="80" value="20">
+</div>
+
+<div class="card">
+  <b>Calibrate</b><br><small>Enter the real lux (phone lux app / meter), then press.</small>
+  <div class="row"><input id="cal" type="number" placeholder="e.g. 120"><button id="calbtn">Calibrate</button></div>
+  <button class="alt" id="reset" style="margin-top:8px">Reset learned brightness curve</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const T_STATE = 'esp32light/state', T_CMD = 'esp32light/cmd';
+let client, st = { on:false, auto:true };
+
+["host","user","pass"].forEach(k => { try { $(k).value = localStorage.getItem('mq_'+k) || ''; } catch(e){} });
+
+function send(obj) { if (client && client.connected) client.publish(T_CMD, JSON.stringify(obj)); }
+
+function connect() {
+  const host = $('host').value.trim();
+  try { ["host","user","pass"].forEach(k => localStorage.setItem('mq_'+k, $(k).value)); } catch(e){}
+  if (client) client.end(true);
+  client = mqtt.connect('wss://' + host + ':8084/mqtt', {
+    username: $('user').value, password: $('pass').value,
+    clientId: 'web_' + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000
+  });
+  client.on('connect', () => { $('status').textContent = 'online'; client.subscribe(T_STATE); $('conn').style.display = 'none'; });
+  client.on('close', () => $('status').textContent = 'offline');
+  client.on('error', e => $('status').textContent = 'error: ' + e.message);
+  client.on('message', (t, m) => { try { render(JSON.parse(m.toString())); } catch(e){} });
+}
+
+function render(s) {
+  st = s;
+  $('lux').textContent = s.lux;
+  $('led').textContent = s.on ? 'ON' : 'OFF';
+  $('bri').textContent = s.bri;
+  $('barfill').style.width = s.bri + '%';
+  $('dist').textContent = s.dist > 2000 ? '--' : s.dist;
+  $('auto').textContent = 'Auto: ' + (s.auto ? 'on' : 'off');
+  $('thrv').textContent = s.thr; $('hystv').textContent = s.hyst;
+  if (document.activeElement !== $('thr')) $('thr').value = s.thr;
+  if (document.activeElement !== $('hyst')) $('hyst').value = s.hyst;
+}
+
+$('connect').onclick = connect;
+$('power').onclick = () => send({ power: !st.on });
+$('auto').onclick = () => send({ auto: !st.auto });
+$('thr').oninput = e => $('thrv').textContent = e.target.value;
+$('hyst').oninput = e => $('hystv').textContent = e.target.value;
+$('thr').onchange = e => send({ thr: +e.target.value });
+$('hyst').onchange = e => send({ hyst: +e.target.value });
+$('calbtn').onclick = () => { const v = +$('cal').value; if (v > 0) send({ cal: v }); };
+$('reset').onclick = () => { if (confirm('Reset learned brightness?')) send({ resetCurve: 1 }); };
+$('status').onclick = () => $('conn').style.display = 'block';
+if ($('host').value) connect();
+</script>
+</body>
+</html>
